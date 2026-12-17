@@ -265,6 +265,13 @@ changed_files() {
   fi
 }
 
+# Drop 's after a letter (a possessive, or a contraction such as it's), so
+# aspell checks the word before it. LC_ALL=C keeps sed from failing on bytes
+# that are not valid UTF-8, which would leave aspell nothing to check.
+strip_possessives() {
+  LC_ALL=C sed -E "s/([[:alpha:]])'s([^[:alnum:]]|$)/\1\2/g"
+}
+
 # Validate the contents of the commmit msg agains the good commit guidelines.
 validate_commit_message() {
   # reset warnings
@@ -298,7 +305,7 @@ validate_commit_message() {
   if [ -z "$ASPELL" ]; then
     echo "commit-msg: aspell (with its English dictionary) is not installed: the spelling is not checked" >&2
   else
-    MISSPELLED_WORDS=$(echo "${COMMIT_MSG_LINES[0]}" | "$ASPELL" --lang=en --list --home-dir="$SCRIPTS_DIR" --personal=aspell-pws)
+    MISSPELLED_WORDS=$(echo "${COMMIT_MSG_LINES[0]}" | strip_possessives | "$ASPELL" --lang=en --list --home-dir="$SCRIPTS_DIR" --personal=aspell-pws)
     if [ -n "$MISSPELLED_WORDS" ]; then
       add_warning 1 "Possible misspelled word(s): $MISSPELLED_WORDS"
     fi
@@ -493,8 +500,8 @@ validate_commit_message() {
   # 12. Avoid abusive language in commit message content
 
   # Remove comment lines, trailer lines, and URLs.
-  FULL_COMMIT_MSG_WITH_SPACE=$(sed '/^[[:space:]]*#/d' "$COMMIT_MSG_FILE" | \
-                               sed -E "/$TRAILER_REGEX/d" | sed -E "s@${URL_REGEX#^}@@g")
+  FULL_COMMIT_MSG_WITH_SPACE=$(LC_ALL=C sed '/^[[:space:]]*#/d' "$COMMIT_MSG_FILE" | \
+                               LC_ALL=C sed -E "/$TRAILER_REGEX/d" | LC_ALL=C sed -E "s@${URL_REGEX#^}@@g")
   FULL_COMMIT_MSG=$(echo "$FULL_COMMIT_MSG_WITH_SPACE" | sed '/^[[:space:]]*$/d')
 
   # Extended list of abusive words (case-insensitive). Adjust the list as
@@ -536,11 +543,35 @@ if chinese_chars:
     add_warning 1 "Commit message appears to be written in Chinese: $CHINESE_TEXT"
   fi
 
-  MSG_FOR_SPELLCHECK_LINE_FINDING=$(echo "$FULL_COMMIT_MSG_WITH_SPACE" | sed -E \
-    -e "s/(['\"][^'\"]*['\"])//g" \
-    -e "s/\bcommit[[:space:]]+[0-9a-fA-F]{7,40}\b/commit/g" \
-    -e "/^  /d")
-  MSG_FOR_SPELLCHECK=$(echo "$MSG_FOR_SPELLCHECK_LINE_FINDING" | sed '/^[[:space:]]*$/d')
+  # Remove quoted text, commit hashes and indented lines before the spell check.
+  # Possessives go first: the apostrophe in 'the hook's name' would end the
+  # span. In 'mycpu_top's the closing quote goes with the 's, so that span
+  # stays open and mycpu_top is checked.
+
+  # A single-quoted span starts with a quote at the line start or after a
+  # non-word character, and ends at the next quote if that quote ends the
+  # line or comes before a non-word character, so the apostrophes in
+  # don't ... isn't open no span, and a quote between two letters, as in
+  # 'don't chnages', does not end one. sed has no lookahead, so the character
+  # after a span is part of the match; spans one character apart, as in
+  # 'foo' 'teh', are removed together as one match.
+  SINGLE_QUOTED_SPAN="s/(^|[^[:alnum:]_])'([^']|[[:alpha:]]'[[:alpha:]])*'([^[:alnum:]_]?'([^']|[[:alpha:]]'[[:alpha:]])*')*([^[:alnum:]_]|$)/\1\5/g"
+
+  # A hash after the word commit is removed and the word kept. sed -E has no
+  # portable \b (FreeBSD sed rejects it, macOS sed reads it as a b), so the
+  # character after the hash, a non-word character, is part of the match and
+  # put back; a hash that runs on into other letters, as in "commit
+  # 1a2b3c4tpyo", is kept and checked. No character before commit is matched,
+  # so in "commit 1a2b3c4/commit 5d6e7f8" both hashes go, and so does the hash
+  # after a word that ends in commit, such as recommit.
+  COMMIT_HASH="s/commit[[:space:]]+[0-9a-fA-F]{7,40}([^[:alnum:]_]|$)/commit\1/g"
+
+  MSG_FOR_SPELLCHECK_LINE_FINDING=$(echo "$FULL_COMMIT_MSG_WITH_SPACE" | strip_possessives | LC_ALL=C sed -E \
+    -e "/^  /d" \
+    -e "s/\"[^\"]*\"//g" \
+    -e "$SINGLE_QUOTED_SPAN" \
+    -e "$COMMIT_HASH")
+  MSG_FOR_SPELLCHECK=$(echo "$MSG_FOR_SPELLCHECK_LINE_FINDING" | LC_ALL=C sed '/^[[:space:]]*$/d')
 
   # Use aspell to list misspelled words according to American English, ignoring
   # quoted text.

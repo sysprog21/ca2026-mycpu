@@ -7,7 +7,8 @@ makes real commits, so what is tested is what a contributor gets: the rules of t
 (the seven rules of https://cbea.ms/git-commit/), the same rules on a stored commit, the Change-Id
 that a squash leaves several of, the advice after a rewrite, the guard of post-commit during a
 rebase, the file names that pre-commit refuses (also where wc pads its count, as on macOS), what
-prepare-commit-msg writes, the installer, and the check of the prerequisites.
+prepare-commit-msg writes, the installer, and the check of the prerequisites. SpellingTest checks
+which words the spell check skips and which it reports.
 """
 
 import os
@@ -53,7 +54,7 @@ class Repo:
 
     def run(self, *argv, **kw):
         return subprocess.run(argv, cwd=self.dir, env=self.env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                              stderr=subprocess.PIPE, text=True, **kw)
+                              stderr=subprocess.PIPE, text=True, errors="replace", **kw)
 
     def git(self, *args, **kw):
         return self.run("git", *args, **kw)
@@ -67,7 +68,7 @@ class Repo:
         self.write("f", f"line {len(os.listdir(self.dir))} {self.git('rev-parse', 'HEAD').stdout[:7]}\n")
         self.git("add", "f")
         path = os.path.join(self.dir, ".msg")
-        with open(path, "w") as f:
+        with open(path, "wb" if isinstance(message, bytes) else "w") as f:
             f.write(message)
         off = [] if hooks else ["-c", "core.hooksPath=/dev/null"]
         return self.git(*off, "commit", "-q", *flags, "-F", path)
@@ -132,6 +133,67 @@ class MessageRulesTest(HookTest):
     def test_a_missing_commit_is_an_error(self):
         r = self.repo()
         self.assertEqual(r.run("scripts/commit-msg.hook", "--stored", "deadbeef").returncode, 2)
+
+
+class SpellingTest(HookTest):
+    def setUp(self):
+        aspell = shutil.which("aspell")
+        if not aspell:
+            self.skipTest("aspell is not installed")
+        dicts = subprocess.run([aspell, "dump", "dicts"], capture_output=True, text=True).stdout.split()
+        if "en" not in dicts:
+            self.skipTest("aspell has no English dictionary")
+
+    def test_correct_words_pass(self):
+        subject = "Add a line to the file"
+        cases = [
+            # aspell rejects Verilator's on every dictionary (Verilator is only
+            # in aspell-pws) and the other possessives on aspell-en 2026.02.25
+            ("possessives of known words", "Follow Verilator's warning in the file\n\nChisel's output and the task's tests follow the question's wording.\n"),
+            ("a quoted span", subject + "\n\nThe line quotes 'chnages' and \"teh\" from the task's text.\n"),
+            ("a possessive at the end of a line", subject + "\n\nThe output follows Verilator's\nrules of the file.\n"),
+            ("a quoted span at the start of a line", subject + "\n\n'teh' starts the line of the file.\n"),
+            ("a possessive inside a quoted span", subject + "\n\nThe line quotes 'the hook's tset' from the file.\n"),
+            ("two quoted spans one character apart", subject + "\n\nRename the 'foo' 'teh' entries in the table.\n"),
+            ("a contraction inside a quoted span", subject + "\n\nThe example says 'don't chnages' in the file.\n"),
+            # aspell rejects deadbeef and cafebabe, so a hash left in the text
+            # fails the commit
+            ("two commit hashes one character apart", subject + "\n\nIt reverts commit deadbeef1/commit cafebabe2 of the file.\n"),
+        ]
+        for what, message in cases:
+            with self.subTest(what):
+                c = self.repo().commit(message)
+                self.assertEqual(c.returncode, 0, c.stdout + c.stderr)
+
+    def test_each_misspelling_is_reported(self):
+        subject = "Add a line to the file"
+        cases = [
+            ("a misspelled possessive in the subject", "Follow questoin's wording in the file\n\nThe file gets one more line.\n", "Possible misspelled word(s): questoin"),
+            ("a misspelled possessive in the body", subject + "\n\nThe line follows the questoin's wording.\n", "non-American English words: questoin"),
+            ("a typo between two possessives", subject + "\n\nThe question's prediction and the defualt's results.\n", "non-American English words: defualt"),
+            ("a typo in the words between two possessives", subject + "\n\nThe default's value chnages the question's wording.\n", "non-American English words: chnages"),
+            ("a typo between two contractions", subject + "\n\nThe line doesn't chnage what the file isn't.\n", "non-American English words: chnage"),
+            ("a typo between 's and a contraction", subject + "\n\nDrop the 's of a word and teh typo, don't keep it.\n", "non-American English words: teh"),
+            ("a typo run on from a hash of hex letters", subject + "\n\nIt reverts commit defacedtpyo of the file.\n", "non-American English words: defacedtpyo"),
+            ("a typo run on from a hash with digits", subject + "\n\nIt reverts commit 1a2b3c4tpyo of the file.\n", "non-American English words: tpyo"),
+            ("a typo after a quoted span and two spaces", subject + "\n\n'foo'  chnages the file.\n", "non-American English words: chnages"),
+        ]
+        for what, message, fragment in cases:
+            with self.subTest(what):
+                r = self.repo()
+                c = r.commit(message)
+                self.assertNotEqual(c.returncode, 0, what)
+                # "$": the line must end after the word, so a warning that keeps
+                # the 's ("questoin's") does not pass as "questoin"
+                self.assertRegex(c.stdout + c.stderr, re.compile(re.escape(fragment) + "$", re.M))
+                self.assertEqual(r.git("rev-parse", "HEAD").stdout.strip(), r.base, "nothing was committed")
+
+    def test_a_latin1_byte_leaves_the_body_checked(self):
+        r = self.repo()
+        r.env["LC_ALL"] = "C.UTF-8"
+        c = r.commit(b"Add a line to the file\n\nThe caf\xe9 menu has a tpyo in it.\n")
+        self.assertNotEqual(c.returncode, 0)
+        self.assertRegex(c.stdout + c.stderr, re.compile(r"non-American English words: tpyo$", re.M))
 
 
 class ChangeIdTest(HookTest):
