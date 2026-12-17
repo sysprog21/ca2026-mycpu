@@ -7,12 +7,12 @@
 #
 # The harness is everything but the exercises: the specs, the Makefiles, sim/,
 # common/, software/ and scripts/ of this checkout. A submission supplies the
-# files that hold blanks (the files EXERCISES.md lists). Grading copies this
-# checkout into a scratch tree, replaces those files with the submission's, and
-# runs scripts/grade.py there, so a spec, a Makefile gate or a script edited in
-# the submission changes nothing. Run it from a clean checkout of
-# sysprog21/ca2026-mycpu (the instructors' copy, or one fetched in CI), not from
-# the submission.
+# files that hold blanks or a bug to find (the files EXERCISES.md lists).
+# Grading copies this checkout into a scratch tree, replaces those files with
+# the submission's, and runs scripts/grade.py there, so a spec, a Makefile gate
+# or a script edited in the submission changes nothing. Run it from a clean
+# checkout of sysprog21/ca2026-mycpu (the instructors' copy, or one fetched in
+# CI), not from the submission.
 #
 # --chain verify the Change-Id chain and the commit rules of the
 #             submission's history with this checkout's scripts (the
@@ -48,8 +48,20 @@ case "$out" in /*) ;; *) out="$sub/$out" ;; esac
 [ -f "$trusted/EXERCISES.md" ] ||
   throw "%s has no EXERCISES.md: run this script from a checkout of the public repository." "$trusted"
 
-# The files with blanks: the second column of the rows of EXERCISES.md.
-files=$(sed -n 's/^| [0-9.]* | `\([^`]*\)` | [0-9]* | .*/\1/p' "$trusted/EXERCISES.md" | sort -u)
+# The files of the exercises: the second column of the rows of EXERCISES.md
+# with blanks, and the file of each find-the-bug row (a fix of its bug is the
+# submission's answer, as a blank is). The bars may have any blanks around
+# them, as scripts/check-blanks.py and scripts/web-map.py accept. One pass
+# reads the table: a row that looks like an exercise row either yields its
+# file or is marked with "!", so a row that no pattern reads stops grading and
+# is printed instead of leaving its file as the upstream one.
+rows=$(sed -n -e '/^[[:space:]]*|[[:space:]]*[0-9]/!d' \
+  -e 's/^|[[:blank:]]*[0-9][0-9.]*[[:blank:]]*|[[:blank:]]*`\([^`][^`]*\)`[[:blank:]]*|[[:blank:]]*[0-9][0-9]*[[:blank:]]*|.*/\1/p' -e t \
+  -e 's/^|[[:blank:]]*[0-9][0-9.]*[[:blank:]]*|[[:blank:]]*Find the bug: .*|[[:blank:]]*`\([^`][^`]*\)`, line [0-9][0-9]*[[:blank:]]*|.*/\1/p' -e t \
+  -e 's/^/!/p' "$trusted/EXERCISES.md")
+bad=$(printf '%s\n' "$rows" | sed -n 's/^!//p')
+[ -z "$bad" ] || throw "EXERCISES.md has rows that grade.sh cannot read:\n%s" "$bad"
+files=$(printf '%s\n' "$rows" | grep -v '^!' | sort -u)
 [ -n "$files" ] || throw "EXERCISES.md lists no file."
 
 # The routines of the quiz programs are the submission's too: the public tree
