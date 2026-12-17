@@ -46,7 +46,15 @@ def blanks(path):
         source = cell.get("source", "")
         if isinstance(source, list):
             source = "".join(source)
-        if "???" in code_without_comments(source):
+
+        code = code_without_comments(source)
+        # Wildcards in a literal BitPat are valid instruction-pattern bits.
+        code = re.sub(
+            r'\bBitPat\s*\(\s*"b[01?]+"\s*\)',
+            'BitPat("")',
+            code,
+        )
+        if "???" in code:
             found.append(index)
     return found
 
